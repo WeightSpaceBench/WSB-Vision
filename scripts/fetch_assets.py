@@ -1,21 +1,23 @@
-"""Fetch the built models from the private asset store into ~/.cache/wspb, so nothing is retrained.
+"""Fetch the built CNN zoo from the private asset store into ~/.cache/wspb/zoo-cnn, so nothing is retrained.
 
-    python scripts/fetch_assets.py            # the models both sub-benchmarks need
-    python scripts/fetch_assets.py --runs DIR  # also the v0.1 run records, into DIR
+    python scripts/fetch_assets.py
 
-The store is the private Hugging Face dataset WeightSpaceBench/wsb-assets. A read token for it comes from HF_TOKEN, or
-from a proxy that adds it to requests for huggingface.co. Files already in place with the right size are skipped.
+The store is the private Hugging Face model repo WeightSpaceBench/wsb-vision-cnns: the 24 models, their cards,
+summary.json and the find gate's solved.json. The files match one version of wspb/zoo_cnn.py, wspb/fmnist.py and
+wspb/nn.py (the zoo key is a hash of them), so after a change to those the build retrains instead. WSPB_ZOO_CNN moves
+the destination, as it moves the zoo. A read token comes from HF_TOKEN, or from a proxy that adds it to requests for
+huggingface.co. Files already in place with the right size are skipped. Fashion-MNIST isn't in the store: the build
+downloads it (scripts/build_cnn_zoo.py), and so does `python -c "from wspb import fmnist; fmnist.ensure()"`.
 """
-import argparse
 import json
 import os
 import urllib.request
 from pathlib import Path
 
-REPO = "WeightSpaceBench/wsb-assets"
-API = f"https://huggingface.co/api/datasets/{REPO}/tree/main"
-RAW = f"https://huggingface.co/datasets/{REPO}/resolve/main/"
-CACHE = Path.home() / ".cache" / "wspb"
+REPO = "WeightSpaceBench/wsb-vision-cnns"
+API = f"https://huggingface.co/api/models/{REPO}/tree/main"
+RAW = f"https://huggingface.co/{REPO}/resolve/main/"
+ZOO = Path(os.environ.get("WSPB_ZOO_CNN", Path.home() / ".cache" / "wspb" / "zoo-cnn"))
 
 
 def get(url: str):
@@ -50,9 +52,4 @@ def fetch(prefix: str, dest: Path) -> None:
         print(f"{f['path']}  {size / 1e6:.1f} MB", flush=True)
 
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--runs", help="also fetch the run records into this folder")
-args = ap.parse_args()
-fetch("cache", CACHE)
-if args.runs:
-    fetch("runs", Path(args.runs))
+fetch("zoo-cnn", ZOO)
