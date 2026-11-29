@@ -487,7 +487,6 @@ CODEX_TIER = os.environ.get("WSPB_CODEX_TIER") or None
 # code mode come from the model's catalog entry, so the home also gets a catalog: Codex's own entry for the model with
 # those turned off.
 CODEX_CONFIG = """\
-model_catalog_json = "{catalog}"
 include_permissions_instructions = false
 include_apps_instructions = false
 include_collaboration_mode_instructions = false
@@ -569,9 +568,21 @@ class CodexCLIClient:
         return subprocess.run([self.exe, *args], env=self._env(), capture_output=True, text=True,
                               cwd=kw.pop("cwd", "/tmp"), **kw)
 
+    @property
+    def _catalog(self) -> Path:
+        return self.home / f"wspb_models_{self.requested.replace('/', '_')}.json"
+
+    @staticmethod
+    def _configure(path: Path, content: str) -> None:
+        # Other episode processes can be starting the same host concurrently.
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+            f.write(content)
+        os.replace(f.name, path)
+
     def _flags(self, system_file: str) -> list[str]:
         tier = ["-c", f"service_tier={json.dumps(CODEX_TIER)}"] if CODEX_TIER else []
         return ["-m", self.requested, "-c", f"model_reasoning_effort={json.dumps(self.effort)}",
+                "-c", f"model_catalog_json={json.dumps(str(self._catalog))}",
                 "-c", f"model_instructions_file={json.dumps(system_file)}", *tier]
 
     def _check(self) -> None:
@@ -581,13 +592,13 @@ class CodexCLIClient:
             st = self._run(["login", "status"], timeout=120)
             if "Logged in using ChatGPT" not in st.stdout + st.stderr:
                 raise BillingError(f"the Codex home is not on the ChatGPT sign-in: {scrub_codex(st.stdout + st.stderr)[-200:]}")
+            # Don't let the last subject's one-model catalog hide the next subject.
+            self._configure(self.home / "config.toml", CODEX_CONFIG)
             models = json.loads(self._run(["debug", "models"], timeout=120).stdout)["models"]
             entry = [{**m, **CODEX_CATALOG_OFF} for m in models if m.get("slug") == self.requested]
             if not entry:
                 raise BillingError(f"Codex lists no model {self.requested}")
-            catalog = self.home / "wspb_models.json"
-            catalog.write_text(json.dumps({"models": entry}))
-            (self.home / "config.toml").write_text(CODEX_CONFIG.replace("{catalog}", str(catalog)))
+            self._configure(self._catalog, json.dumps({"models": entry}))
             v = self._run(["--version"], timeout=60)
             self.info = {"host": v.stdout.strip(), "auth": "chatgpt", "home": str(self.home), "config": CODEX_CONFIG,
                          "catalog_changes": CODEX_CATALOG_OFF, "env": sorted(self._env()), "effort": self.effort,

@@ -105,7 +105,9 @@ def test_turns_resume_one_thread_in_the_subject_home_and_the_child_holds_no_key(
     assert a[a.index("-m") + 1] == "m" and 'model_reasoning_effort="high"' in a
     config = (home / "config.toml").read_text()
     assert "[agents]\nenabled = false" in config and "code_mode_host = false" in config
-    catalog = json.loads((home / "wspb_models.json").read_text())["models"][0]
+    catalog_path = home / "wspb_models_m.json"
+    assert f"model_catalog_json={json.dumps(str(catalog_path))}" in a and "model_catalog_json" not in config
+    catalog = json.loads(catalog_path.read_text())["models"][0]
     assert catalog["multi_agent_version"] is None and catalog["tool_mode"] is None
     assert comp.tokens_in == 40 and comp.extra["cache_read"] == 30 and comp.extra["effort_used"] == "high"
     assert c.info["host"] == "codex-cli 9.9.9" and c.info["max_tokens_applied"] is False
