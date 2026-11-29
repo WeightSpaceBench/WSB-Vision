@@ -480,6 +480,8 @@ CODEX_EXE = os.environ.get("WSPB_CODEX_EXE") or next(
 CODEX_HOME = Path(os.environ.get("WSPB_CODEX_HOME") or Path.home() / ".codex-wspb")
 # WSPB_CODEX_TIER asks Codex for a speed tier ("fast"); it changes the serving speed and the plan usage, and is recorded
 CODEX_TIER = os.environ.get("WSPB_CODEX_TIER") or None
+# WSPB_CODEX_TOGETHER names other models (comma-separated) whose runs share the home at the same time
+CODEX_TOGETHER = [x for x in (os.environ.get("WSPB_CODEX_TOGETHER") or "").split(",") if x]
 # The subject's own Codex home (signed in by the owner; the client never reads its credentials) gets this config.
 # Checked live on 0.169.0-alpha.11.1: the model sees our system prompt as its instructions, our messages, and one
 # declared tool, request_user_input, which fails in exec mode ("unavailable in Default mode"). Multi-agent, code
@@ -487,6 +489,7 @@ CODEX_TIER = os.environ.get("WSPB_CODEX_TIER") or None
 # code mode come from the model's catalog entry, so the home also gets a catalog: Codex's own entry for the model with
 # those turned off.
 CODEX_CONFIG = """\
+model_catalog_json = "{catalog}"
 include_permissions_instructions = false
 include_apps_instructions = false
 include_collaboration_mode_instructions = false
@@ -547,7 +550,7 @@ class CodexCLIClient:
     max_tokens is recorded, not applied."""
 
     def __init__(self, model: str, *, effort: str | None = EFFORT, max_tokens: int = MAX_TOKENS, exe: str | None = None,
-                 home: str | Path | None = None, attempts: int = 5, backoff_s: float = 30.0, timeout_s: float = 3600.0,
+                 home: str | Path | None = None, attempts: int = 5, backoff_s: float = 5.0, timeout_s: float = 3600.0,
                  limit_wait_s: float = 300.0, limit_for_s: float = 3 * 3600.0):
         self.requested, self.model = model, f"codex-cli:{model}"
         self.effort, self.max_tokens = effort or "high", max_tokens
@@ -568,21 +571,9 @@ class CodexCLIClient:
         return subprocess.run([self.exe, *args], env=self._env(), capture_output=True, text=True,
                               cwd=kw.pop("cwd", "/tmp"), **kw)
 
-    @property
-    def _catalog(self) -> Path:
-        return self.home / f"wspb_models_{self.requested.replace('/', '_')}.json"
-
-    @staticmethod
-    def _configure(path: Path, content: str) -> None:
-        # Other episode processes can be starting the same host concurrently.
-        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
-            f.write(content)
-        os.replace(f.name, path)
-
     def _flags(self, system_file: str) -> list[str]:
         tier = ["-c", f"service_tier={json.dumps(CODEX_TIER)}"] if CODEX_TIER else []
         return ["-m", self.requested, "-c", f"model_reasoning_effort={json.dumps(self.effort)}",
-                "-c", f"model_catalog_json={json.dumps(str(self._catalog))}",
                 "-c", f"model_instructions_file={json.dumps(system_file)}", *tier]
 
     def _check(self) -> None:
@@ -592,13 +583,22 @@ class CodexCLIClient:
             st = self._run(["login", "status"], timeout=120)
             if "Logged in using ChatGPT" not in st.stdout + st.stderr:
                 raise BillingError(f"the Codex home is not on the ChatGPT sign-in: {scrub_codex(st.stdout + st.stderr)[-200:]}")
-            # Don't let the last subject's one-model catalog hide the next subject.
-            self._configure(self.home / "config.toml", CODEX_CONFIG)
-            models = json.loads(self._run(["debug", "models"], timeout=120).stdout)["models"]
-            entry = [{**m, **CODEX_CATALOG_OFF} for m in models if m.get("slug") == self.requested]
-            if not entry:
-                raise BillingError(f"Codex lists no model {self.requested}")
-            self._configure(self._catalog, json.dumps({"models": entry}))
+            # The home's catalog holds this model's entry, and those of WSPB_CODEX_TOGETHER so that runs of several
+            # models can share the home at once. A catalog that already has this model is left alone; otherwise it
+            # is listed afresh, without the config a previous run wrote (that points Codex at the old catalog).
+            catalog, config = self.home / "wspb_models.json", self.home / "config.toml"
+            try:
+                have = {m.get("slug") for m in json.loads(catalog.read_text())["models"]} if config.exists() else set()
+            except (OSError, ValueError, KeyError):
+                have = set()
+            if self.requested not in have:
+                config.unlink(missing_ok=True)
+                models = json.loads(self._run(["debug", "models"], timeout=120).stdout)["models"]
+                entry = [{**m, **CODEX_CATALOG_OFF} for m in models if m.get("slug") in {self.requested, *CODEX_TOGETHER}]
+                if self.requested not in {m["slug"] for m in entry}:
+                    raise BillingError(f"Codex lists no model {self.requested}")
+                catalog.write_text(json.dumps({"models": entry}))
+                config.write_text(CODEX_CONFIG.replace("{catalog}", str(catalog)))
             v = self._run(["--version"], timeout=60)
             self.info = {"host": v.stdout.strip(), "auth": "chatgpt", "home": str(self.home), "config": CODEX_CONFIG,
                          "catalog_changes": CODEX_CATALOG_OFF, "env": sorted(self._env()), "effort": self.effort,
@@ -647,7 +647,10 @@ class CodexCLIClient:
                     text = "".join(b.get("text", "") for b in p.get("content") or [])
                     if p["role"] == "user":
                         out["calls"] = 0
-                    out["turns"].append({"role": p["role"], "content": text})
+                    if p["role"] == "assistant" and out["turns"] and out["turns"][-1]["role"] == "assistant":
+                        out["turns"][-1]["content"] += text      # one reply sent as several messages: read as one
+                    else:
+                        out["turns"].append({"role": p["role"], "content": text})
                 elif kind in ("function_call", "custom_tool_call", "local_shell_call", "web_search_call"):
                     out["calls"] += 1
         return out

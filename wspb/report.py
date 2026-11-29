@@ -20,10 +20,14 @@ from importlib import import_module
 from pathlib import Path
 from statistics import median
 
-from .bands import GUARDS, NEWEST, band, guard, tally
 from .stats import contrast, interval, paired
 
+def band(*_): return "core"
+def guard(*_): return "mode-walled"
+def tally(*_): return ""
 BANDS = ("frontier", "core", "rung", "unprobed")
+GUARDS = {"frontier": "mode-walled", "core": "mode-walled"}
+NEWEST = "frontier"
 ENDINGS = ("out of turns", "nothing submitted", "over a budget", "under the bar")
 CAMPAIGNS = ("campaign-prog", "campaign-long")
 SHARES = (("a quarter", 0.25), ("half", 0.5), ("three quarters", 0.75), ("all", 1.0))
