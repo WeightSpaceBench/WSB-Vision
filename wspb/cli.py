@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import CANARY
+from .bands import band, guard, tally
 from .families import FAMILIES, get, tasks
 
 
